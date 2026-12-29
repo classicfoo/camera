@@ -7,6 +7,10 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
@@ -30,7 +34,7 @@ public final class MainActivity extends ComponentActivity {
     private static final int MAX_WAITING=4;
     private PreviewView preview;
     private FrameLayout viewfinder;
-    private TextView flash, zoom, status;
+    private TextView flash, zoom, status, captureHud;
     private Button switchCamera, retry;
     private ImageButton recent;
     private Shutter shutter;
@@ -57,7 +61,23 @@ public final class MainActivity extends ComponentActivity {
     private long focusUntil=0;
     private float focusX,focusY;
     private boolean blink=false;
-    private long lastSavedTime;
+    private long lastSavedTime, doneUntil;
+    private final MotionGate motionGate=new MotionGate();
+    private MotionGate.Hud lastHud=MotionGate.Hud.HIDDEN;
+    private SensorManager motionManager;
+    private Sensor motionSensor;
+    private final SensorEventListener motionListener=new SensorEventListener(){
+        @Override public void onAccuracyChanged(Sensor s,int accuracy){}
+        @Override public void onSensorChanged(SensorEvent e){
+            if(!active||e.values.length<3)return;
+            float a=e.values[0],b=e.values[1],c=e.values[2];
+            float magnitude=(float)Math.sqrt(a*a+b*b+c*c);
+            // Gyroscope: rad/s; linear acceleration fallback: m/s². Zoom magnifies visible shake.
+            float threshold=e.sensor.getType()==Sensor.TYPE_GYROSCOPE?.16f:.55f;
+            threshold/=Math.max(1f,Math.min(2f,zoomRatio));
+            if(motionGate.update(magnitude,threshold,e.timestamp/1_000_000L))updateHud();
+        }
+    };
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable rounded(int fill,int border,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));if(border!=0)d.setStroke(dp(1),border);return d;}
@@ -95,6 +115,11 @@ public final class MainActivity extends ComponentActivity {
         preview.setScaleType(PreviewView.ScaleType.FIT_CENTER);
         viewfinder.addView(preview,new FrameLayout.LayoutParams(-1,-1));
         overlay=new Overlay();viewfinder.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+        captureHud=text("",16,WHITE);captureHud.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        captureHud.setPadding(dp(16),dp(10),dp(16),dp(10));captureHud.setBackground(rounded(0xe8111111,0,28));
+        captureHud.setGravity(Gravity.CENTER);captureHud.setVisibility(View.GONE);captureHud.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        FrameLayout.LayoutParams hudParams=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        hudParams.topMargin=dp(15);hudParams.leftMargin=dp(12);hudParams.rightMargin=dp(12);viewfinder.addView(captureHud,hudParams);
         retry=button("Enable camera",this::retryCamera);
         FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,dp(50),Gravity.CENTER);viewfinder.addView(retry,rp);retry.setVisibility(View.GONE);
         root.addView(viewfinder,new LinearLayout.LayoutParams(-1,0,1));
@@ -127,7 +152,7 @@ public final class MainActivity extends ComponentActivity {
     }
     @Override protected void onResume(){
         super.onResume();active=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        observeMedia();refreshRecent();
+        observeMedia();refreshRecent();startMotion();
         if(orientation!=null&&orientation.canDetectOrientation())orientation.enable();
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
             if(provider==null)connect();else if(camera==null)bind();
@@ -136,9 +161,9 @@ public final class MainActivity extends ComponentActivity {
         }else{showPermission();if(!permissionAsked){permissionAsked=true;requestPermissions(new String[]{Manifest.permission.CAMERA},20);}}
         updateControls();
     }
-    @Override protected void onPause(){active=false;stopObservingMedia();handler.removeCallbacks(recentRefresh);waiting.clear();if(orientation!=null)orientation.disable();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);updateControls();super.onPause();}
+    @Override protected void onPause(){active=false;stopMotion();doneUntil=0;stopObservingMedia();handler.removeCallbacks(recentRefresh);waiting.clear();if(orientation!=null)orientation.disable();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);updateControls();super.onPause();}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putBoolean("front",front);b.putInt("flash",flashMode);}
-    @Override protected void onDestroy(){stopObservingMedia();handler.removeCallbacksAndMessages(null);if(thumbnailExecutor!=null)thumbnailExecutor.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){stopMotion();stopObservingMedia();handler.removeCallbacksAndMessages(null);if(thumbnailExecutor!=null)thumbnailExecutor.shutdownNow();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] result){super.onRequestPermissionsResult(request,permissions,result);if(request==20){if(result.length>0&&result[0]==PackageManager.PERMISSION_GRANTED){retry.setVisibility(View.GONE);connect();}else showPermission();}}
     private void showPermission(){status.setText("Camera access is required");retry.setText("Enable camera");retry.setVisibility(View.VISIBLE);}
     private void retryCamera(){
@@ -172,6 +197,32 @@ public final class MainActivity extends ComponentActivity {
         }catch(Exception e){android.util.Log.w("Camera","Bind failed",e);fail("Camera couldn't start. Try again.");}
     }
     private void fail(String message){camera=null;capture=null;switching=false;streaming=false;status.setText(message);retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}
+    private void startMotion(){
+        motionGate.reset();motionManager=getSystemService(SensorManager.class);
+        if(motionManager==null)return;
+        motionSensor=motionManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if(motionSensor==null)motionSensor=motionManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+        if(motionSensor!=null)motionManager.registerListener(motionListener,motionSensor,SensorManager.SENSOR_DELAY_GAME);
+        updateHud();
+    }
+    private void stopMotion(){
+        if(motionManager!=null)motionManager.unregisterListener(motionListener);
+        motionGate.reset();updateHud();
+    }
+    private void updateHud(){
+        if(captureHud==null)return;
+        MotionGate.Hud next=MotionGate.hud(active,ready(),inFlight,SystemClock.elapsedRealtime()<doneUntil,motionGate.moving());
+        if(next==lastHud)return;
+        lastHud=next;
+        switch(next){
+            case HIDDEN:captureHud.setVisibility(View.GONE);return;
+            case STEADIER:captureHud.setText("Hold steadier");break;
+            case HOLD:captureHud.setText("Hold still");break;
+            case HOLD_MOVING:captureHud.setText("Hold still · movement detected");break;
+            case DONE:captureHud.setText("✓  Done · safe to move");break;
+        }
+        captureHud.setVisibility(View.VISIBLE);
+    }
     private boolean ready(){return active&&streaming&&!switching&&capture!=null;}
     private void updateControls(){
         if(shutter==null)return;
@@ -181,7 +232,7 @@ public final class MainActivity extends ComponentActivity {
         boolean hasFlash=camera!=null&&camera.getCameraInfo().hasFlashUnit();flash.setEnabled(ready()&&!inFlight&&hasFlash);flash.setAlpha(flash.isEnabled()?1f:.35f);
         String fs=flashMode==ImageCapture.FLASH_MODE_AUTO?"Flash auto":flashMode==ImageCapture.FLASH_MODE_ON?"Flash on":"Flash off";
         flash.setText(fs);flash.setContentDescription(fs+(hasFlash?". Tap to change flash mode":". Flash unavailable"));
-        zoom.setEnabled(ready());
+        zoom.setEnabled(ready());updateHud();
     }
     private void switchLens(){if(!ready()||inFlight||!waiting.isEmpty())return;front=!front;bind();}
     private void cycleFlash(){if(!ready()||inFlight||camera==null||!camera.getCameraInfo().hasFlashUnit())return;flashMode=flashMode==ImageCapture.FLASH_MODE_OFF?ImageCapture.FLASH_MODE_AUTO:flashMode==ImageCapture.FLASH_MODE_AUTO?ImageCapture.FLASH_MODE_ON:ImageCapture.FLASH_MODE_OFF;capture.setFlashMode(flashMode);updateControls();}
@@ -202,7 +253,7 @@ public final class MainActivity extends ComponentActivity {
     private void startNext(){
         if(inFlight||!ready()||waiting.isEmpty())return;
         final ImageCapture current=capture;int target=waiting.removeFirst();
-        inFlight=true;current.setTargetRotation(target);
+        inFlight=true;doneUntil=0;current.setTargetRotation(target);
         status.setText(waiting.isEmpty()?"Capturing…":"Capturing · "+waiting.size()+" queued");updateControls();
         blink=true;overlay.invalidate();handler.postDelayed(()->{blink=false;overlay.invalidate();},90);
         shutter.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -222,8 +273,14 @@ public final class MainActivity extends ComponentActivity {
     private void shotCompleted(boolean ok){
         inFlight=false;if(isDestroyed())return;
         lastSavedTime=SystemClock.elapsedRealtime();
-        if(!ok){waiting.clear();status.setText("Couldn't save photo. Try again.");Toast.makeText(this,"Photo not saved",Toast.LENGTH_SHORT).show();}
-        else if(waiting.isEmpty()){status.setText("Saved to Gallery");long stamp=lastSavedTime;handler.postDelayed(()->{if(active&&ready()&&!inFlight&&lastSavedTime==stamp)status.setText("Ready");},1400);}
+        if(!ok){waiting.clear();doneUntil=0;status.setText("Couldn't save photo. Try again.");Toast.makeText(this,"Photo not saved",Toast.LENGTH_SHORT).show();}
+        else if(waiting.isEmpty()){
+            status.setText("Saved to Gallery");
+            if(active)doneUntil=SystemClock.elapsedRealtime()+1700;
+            long stamp=lastSavedTime;handler.postDelayed(()->{
+                if(lastSavedTime==stamp){if(active&&ready()&&!inFlight)status.setText("Ready");updateHud();}
+            },1750);
+        }
         if(active&&ok)startNext();updateControls();
     }
     // MediaStore is the source of truth; a cached thumbnail is not evidence a photo still exists.
