@@ -34,7 +34,8 @@ public final class MainActivity extends ComponentActivity {
     private static final int MAX_WAITING=4;
     private PreviewView preview;
     private FrameLayout viewfinder;
-    private TextView flash, zoom, status, captureHud;
+    private TextView flash, zoom, captureHud;
+    private String operationalMessage="Opening camera…";
     private Button switchCamera, retry;
     private ImageButton recent;
     private Shutter shutter;
@@ -63,7 +64,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean blink=false;
     private long lastSavedTime, doneUntil;
     private final MotionGate motionGate=new MotionGate();
-    private MotionGate.Hud lastHud=MotionGate.Hud.HIDDEN;
+    private String shownHud="";
     private SensorManager motionManager;
     private Sensor motionSensor;
     private final SensorEventListener motionListener=new SensorEventListener(){
@@ -123,8 +124,6 @@ public final class MainActivity extends ComponentActivity {
         retry=button("Enable camera",this::retryCamera);
         FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,dp(50),Gravity.CENTER);viewfinder.addView(retry,rp);retry.setVisibility(View.GONE);
         root.addView(viewfinder,new LinearLayout.LayoutParams(-1,0,1));
-        status=text("Opening camera…",13,MUTED);status.setPadding(dp(8),0,dp(8),0);status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        root.addView(status,new LinearLayout.LayoutParams(-1,dp(38)));
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);controls.setPadding(dp(24),0,dp(24),dp(16));
         recent=new ImageButton(this);recent.setContentDescription("View most recent photo");recent.setScaleType(ImageView.ScaleType.CENTER_CROP);
         recent.setPadding(dp(3),dp(3),dp(3),dp(3));recent.setBackground(rounded(0xff242424,0xff565656,12));recent.setClipToOutline(true);
@@ -134,7 +133,7 @@ public final class MainActivity extends ComponentActivity {
         switchCamera=button("↻",this::switchLens);switchCamera.setTextSize(30);switchCamera.setPadding(0,0,0,0);switchCamera.setContentDescription("Switch front or rear camera");
         controls.addView(switchCamera,new LinearLayout.LayoutParams(dp(58),dp(58)));
         root.addView(controls,new LinearLayout.LayoutParams(-1,-2));setContentView(root);
-        preview.getPreviewStreamState().observe(this,s->{streaming=s==PreviewView.StreamState.STREAMING;if(streaming){switching=false;if(!inFlight)status.setText("Ready");}else if(active&&provider!=null&&!inFlight){status.setText("Opening camera…");}updateControls();});
+        preview.getPreviewStreamState().observe(this,s->{streaming=s==PreviewView.StreamState.STREAMING;if(streaming){switching=false;if(!inFlight)setStatus("Ready");}else if(active&&provider!=null&&!inFlight){setStatus("Opening camera…");}updateControls();});
         ScaleGestureDetector pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
                 Camera c=camera;if(c==null||!streaming)return false;
@@ -157,7 +156,7 @@ public final class MainActivity extends ComponentActivity {
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
             if(provider==null)connect();else if(camera==null)bind();
             streaming=preview.getPreviewStreamState().getValue()==PreviewView.StreamState.STREAMING;
-            if(streaming&&!inFlight)status.setText("Ready");
+            if(streaming&&!inFlight)setStatus("Ready");
         }else{showPermission();if(!permissionAsked){permissionAsked=true;requestPermissions(new String[]{Manifest.permission.CAMERA},20);}}
         updateControls();
     }
@@ -165,7 +164,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putBoolean("front",front);b.putInt("flash",flashMode);}
     @Override protected void onDestroy(){stopMotion();stopObservingMedia();handler.removeCallbacksAndMessages(null);if(thumbnailExecutor!=null)thumbnailExecutor.shutdownNow();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] result){super.onRequestPermissionsResult(request,permissions,result);if(request==20){if(result.length>0&&result[0]==PackageManager.PERMISSION_GRANTED){retry.setVisibility(View.GONE);connect();}else showPermission();}}
-    private void showPermission(){status.setText("Camera access is required");retry.setText("Enable camera");retry.setVisibility(View.VISIBLE);}
+    private void showPermission(){setStatus("Camera access is required");retry.setText("Enable camera");retry.setVisibility(View.VISIBLE);}
     private void retryCamera(){
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
             if(permissionAsked&&!shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}
@@ -174,14 +173,14 @@ public final class MainActivity extends ComponentActivity {
     }
     private void connect(){
         if(loading||provider!=null||isDestroyed())return;
-        loading=true;status.setText("Opening camera…");retry.setVisibility(View.GONE);
+        loading=true;setStatus("Opening camera…");retry.setVisibility(View.GONE);
         ListenableFuture<ProcessCameraProvider> future=ProcessCameraProvider.getInstance(this);
         future.addListener(()->{loading=false;if(isDestroyed())return;try{provider=future.get();bind();}catch(Exception e){fail("Could not open camera");}},ContextCompat.getMainExecutor(this));
     }
     private void bind(){
         if(provider==null||isDestroyed())return;
         if(camera!=null){camera.getCameraInfo().getZoomState().removeObservers(this);camera.getCameraInfo().getCameraState().removeObservers(this);}
-        switching=true;streaming=false;capture=null;camera=null;waiting.clear();updateControls();retry.setVisibility(View.GONE);status.setText("Opening camera…");
+        switching=true;streaming=false;capture=null;camera=null;waiting.clear();updateControls();retry.setVisibility(View.GONE);setStatus("Opening camera…");
         try{
             CameraSelector requested=front?CameraSelector.DEFAULT_FRONT_CAMERA:CameraSelector.DEFAULT_BACK_CAMERA;
             if(!provider.hasCamera(requested)){front=!front;requested=front?CameraSelector.DEFAULT_FRONT_CAMERA:CameraSelector.DEFAULT_BACK_CAMERA;}
@@ -192,11 +191,11 @@ public final class MainActivity extends ComponentActivity {
             if(!camera.getCameraInfo().hasFlashUnit())flashMode=ImageCapture.FLASH_MODE_OFF;
             capture.setFlashMode(flashMode);
             camera.getCameraInfo().getZoomState().observe(this,z->{if(camera!=null&&z!=null){zoomRatio=z.getZoomRatio();showZoom(zoomRatio);}});
-            camera.getCameraInfo().getCameraState().observe(this,state->{if(state.getError()!=null&&!inFlight){status.setText("Camera unavailable");retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}});
+            camera.getCameraInfo().getCameraState().observe(this,state->{if(state.getError()!=null&&!inFlight){setStatus("Camera unavailable");retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}});
             zoomRatio=1f;showZoom(1f);updateControls();
         }catch(Exception e){android.util.Log.w("Camera","Bind failed",e);fail("Camera couldn't start. Try again.");}
     }
-    private void fail(String message){camera=null;capture=null;switching=false;streaming=false;status.setText(message);retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}
+    private void fail(String message){camera=null;capture=null;switching=false;streaming=false;setStatus(message);retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}
     private void startMotion(){
         motionGate.reset();motionManager=getSystemService(SensorManager.class);
         if(motionManager==null)return;
@@ -209,19 +208,29 @@ public final class MainActivity extends ComponentActivity {
         if(motionManager!=null)motionManager.unregisterListener(motionListener);
         motionGate.reset();updateHud();
     }
+    // Remove duplicate bottom labels. Only essential feedback appears in the viewfinder.
+    private void setStatus(String message){
+        if(message.equals("Ready")||message.equals("Saved to Gallery")||message.startsWith("Capturing"))
+            operationalMessage="";
+        else operationalMessage=message;
+        updateHud();
+    }
     private void updateHud(){
         if(captureHud==null)return;
         MotionGate.Hud next=MotionGate.hud(active,ready(),inFlight,SystemClock.elapsedRealtime()<doneUntil,motionGate.moving());
-        if(next==lastHud)return;
-        lastHud=next;
-        switch(next){
-            case HIDDEN:captureHud.setVisibility(View.GONE);return;
-            case STEADIER:captureHud.setText("Hold steadier");break;
-            case HOLD:captureHud.setText("Hold still");break;
-            case HOLD_MOVING:captureHud.setText("Hold still · movement detected");break;
-            case DONE:captureHud.setText("Done");break;
+        String message="";
+        if(active&&!inFlight&&!operationalMessage.isEmpty())message=operationalMessage;
+        else switch(next){
+            case HIDDEN:break;
+            case STEADIER:message="Hold steadier";break;
+            case HOLD:message="Hold still";break;
+            case HOLD_MOVING:message="Hold still · movement detected";break;
+            case DONE:message="Done";break;
         }
-        captureHud.setVisibility(View.VISIBLE);
+        if(message.equals(shownHud))return;
+        shownHud=message;
+        if(message.isEmpty())captureHud.setVisibility(View.GONE);
+        else{captureHud.setText(message);captureHud.setVisibility(View.VISIBLE);}
     }
     private boolean ready(){return active&&streaming&&!switching&&capture!=null;}
     private void updateControls(){
@@ -248,13 +257,13 @@ public final class MainActivity extends ComponentActivity {
     }
     private void requestShot(){
         if(!ready()||waiting.size()>=MAX_WAITING)return;
-        waiting.add(rotation);if(inFlight)status.setText("Capturing · "+waiting.size()+" queued");startNext();updateControls();
+        waiting.add(rotation);if(inFlight)setStatus("Capturing · "+waiting.size()+" queued");startNext();updateControls();
     }
     private void startNext(){
         if(inFlight||!ready()||waiting.isEmpty())return;
         final ImageCapture current=capture;int target=waiting.removeFirst();
         inFlight=true;doneUntil=0;current.setTargetRotation(target);
-        status.setText(waiting.isEmpty()?"Capturing…":"Capturing · "+waiting.size()+" queued");updateControls();
+        setStatus(waiting.isEmpty()?"Capturing…":"Capturing · "+waiting.size()+" queued");updateControls();
         blink=true;overlay.invalidate();handler.postDelayed(()->{blink=false;overlay.invalidate();},90);
         shutter.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         ContentValues values=new ContentValues();
@@ -273,12 +282,12 @@ public final class MainActivity extends ComponentActivity {
     private void shotCompleted(boolean ok){
         inFlight=false;if(isDestroyed())return;
         lastSavedTime=SystemClock.elapsedRealtime();
-        if(!ok){waiting.clear();doneUntil=0;status.setText("Couldn't save photo. Try again.");Toast.makeText(this,"Photo not saved",Toast.LENGTH_SHORT).show();}
+        if(!ok){waiting.clear();doneUntil=0;setStatus("Couldn't save photo. Try again.");Toast.makeText(this,"Photo not saved",Toast.LENGTH_SHORT).show();}
         else if(waiting.isEmpty()){
-            status.setText("Saved to Gallery");
+            setStatus("Saved to Gallery");
             if(active)doneUntil=SystemClock.elapsedRealtime()+1000;
             long stamp=lastSavedTime;handler.postDelayed(()->{
-                if(lastSavedTime==stamp){if(active&&ready()&&!inFlight)status.setText("Ready");updateHud();}
+                if(lastSavedTime==stamp){if(active&&ready()&&!inFlight)setStatus("Ready");updateHud();}
             },1000);
         }
         if(active&&ok)startNext();updateControls();
