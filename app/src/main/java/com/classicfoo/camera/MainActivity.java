@@ -219,7 +219,7 @@ public final class MainActivity extends ComponentActivity {
             case STEADIER:captureHud.setText("Hold steadier");break;
             case HOLD:captureHud.setText("Hold still");break;
             case HOLD_MOVING:captureHud.setText("Hold still · movement detected");break;
-            case DONE:captureHud.setText("✓  Done · safe to move");break;
+            case DONE:captureHud.setText("Done");break;
         }
         captureHud.setVisibility(View.VISIBLE);
     }
@@ -276,10 +276,10 @@ public final class MainActivity extends ComponentActivity {
         if(!ok){waiting.clear();doneUntil=0;status.setText("Couldn't save photo. Try again.");Toast.makeText(this,"Photo not saved",Toast.LENGTH_SHORT).show();}
         else if(waiting.isEmpty()){
             status.setText("Saved to Gallery");
-            if(active)doneUntil=SystemClock.elapsedRealtime()+1700;
+            if(active)doneUntil=SystemClock.elapsedRealtime()+1000;
             long stamp=lastSavedTime;handler.postDelayed(()->{
                 if(lastSavedTime==stamp){if(active&&ready()&&!inFlight)status.setText("Ready");updateHud();}
-            },1750);
+            },1000);
         }
         if(active&&ok)startNext();updateControls();
     }
