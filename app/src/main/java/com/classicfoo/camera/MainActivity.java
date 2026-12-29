@@ -44,6 +44,7 @@ public final class MainActivity extends ComponentActivity {
     private ProcessCameraProvider provider;
     private Camera camera;
     private ImageCapture capture;
+    private Preview previewUseCase;
     private boolean front=false, active=false, loading=false, switching=false, inFlight=false, streaming=false, permissionAsked=false;
     private int rotation=Surface.ROTATION_0, flashMode=ImageCapture.FLASH_MODE_OFF;
     private final ArrayDeque<Integer> waiting=new ArrayDeque<>();
@@ -94,7 +95,7 @@ public final class MainActivity extends ComponentActivity {
             @Override public void onOrientationChanged(int angle){
                 if(angle==ORIENTATION_UNKNOWN)return;
                 int next=angle>=315||angle<45?Surface.ROTATION_0:angle<135?Surface.ROTATION_270:angle<225?Surface.ROTATION_180:Surface.ROTATION_90;
-                rotation=next;
+                if(rotation!=next){rotation=next;positionHud();}
             }
         };
     }
@@ -121,7 +122,9 @@ public final class MainActivity extends ComponentActivity {
         captureHud.setPadding(dp(16),dp(10),dp(16),dp(10));captureHud.setBackground(rounded(0xe8111111,0,28));
         captureHud.setGravity(Gravity.CENTER);captureHud.setVisibility(View.GONE);captureHud.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout.LayoutParams hudParams=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-        hudParams.topMargin=dp(15);hudParams.leftMargin=dp(12);hudParams.rightMargin=dp(12);viewfinder.addView(captureHud,hudParams);
+        viewfinder.addView(captureHud,hudParams);
+        viewfinder.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->positionHud());
+        captureHud.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->positionHud());
         retry=button("Enable camera",this::retryCamera);
         FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,dp(50),Gravity.CENTER);viewfinder.addView(retry,rp);retry.setVisibility(View.GONE);
         root.addView(viewfinder,new LinearLayout.LayoutParams(-1,0,1));
@@ -136,7 +139,7 @@ public final class MainActivity extends ComponentActivity {
         switchCamera.setScaleType(ImageView.ScaleType.CENTER_INSIDE);switchCamera.setOnClickListener(v->switchLens());
         controls.addView(switchCamera,new LinearLayout.LayoutParams(dp(58),dp(58)));
         root.addView(controls,new LinearLayout.LayoutParams(-1,-2));setContentView(root);
-        preview.getPreviewStreamState().observe(this,s->{streaming=s==PreviewView.StreamState.STREAMING;if(streaming){switching=false;if(!inFlight)setStatus("Ready");}else if(active&&provider!=null&&!inFlight){setStatus("Opening camera…");}updateControls();});
+        preview.getPreviewStreamState().observe(this,s->{streaming=s==PreviewView.StreamState.STREAMING;if(streaming){switching=false;if(!inFlight)setStatus("Ready");}else if(active&&provider!=null&&!inFlight){setStatus("Opening camera…");}updateControls();positionHud();});
         ScaleGestureDetector pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
                 Camera c=camera;if(c==null||!streaming)return false;
@@ -183,14 +186,14 @@ public final class MainActivity extends ComponentActivity {
     private void bind(){
         if(provider==null||isDestroyed())return;
         if(camera!=null){camera.getCameraInfo().getZoomState().removeObservers(this);camera.getCameraInfo().getCameraState().removeObservers(this);}
-        switching=true;streaming=false;capture=null;camera=null;waiting.clear();updateControls();retry.setVisibility(View.GONE);setStatus("Opening camera…");
+        switching=true;streaming=false;capture=null;camera=null;previewUseCase=null;waiting.clear();updateControls();retry.setVisibility(View.GONE);setStatus("Opening camera…");
         try{
             CameraSelector requested=front?CameraSelector.DEFAULT_FRONT_CAMERA:CameraSelector.DEFAULT_BACK_CAMERA;
             if(!provider.hasCamera(requested)){front=!front;requested=front?CameraSelector.DEFAULT_FRONT_CAMERA:CameraSelector.DEFAULT_BACK_CAMERA;}
             ResolutionSelector resolution=new ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build();
             Preview p=new Preview.Builder().setResolutionSelector(new ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()).build();
             capture=new ImageCapture.Builder().setResolutionSelector(resolution).setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(100).setTargetRotation(rotation).build();
-            provider.unbindAll();p.setSurfaceProvider(preview.getSurfaceProvider());camera=provider.bindToLifecycle(this,requested,p,capture);
+            provider.unbindAll();p.setSurfaceProvider(preview.getSurfaceProvider());camera=provider.bindToLifecycle(this,requested,p,capture);previewUseCase=p;positionHud();
             if(!camera.getCameraInfo().hasFlashUnit())flashMode=ImageCapture.FLASH_MODE_OFF;
             capture.setFlashMode(flashMode);
             camera.getCameraInfo().getZoomState().observe(this,z->{if(camera!=null&&z!=null){zoomRatio=z.getZoomRatio();showZoom(zoomRatio);}});
@@ -198,7 +201,7 @@ public final class MainActivity extends ComponentActivity {
             zoomRatio=1f;showZoom(1f);updateControls();
         }catch(Exception e){android.util.Log.w("Camera","Bind failed",e);fail("Camera couldn't start. Try again.");}
     }
-    private void fail(String message){camera=null;capture=null;switching=false;streaming=false;setStatus(message);retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}
+    private void fail(String message){camera=null;capture=null;previewUseCase=null;switching=false;streaming=false;setStatus(message);retry.setText("Retry");retry.setVisibility(View.VISIBLE);updateControls();}
     private void startMotion(){
         motionGate.reset();motionManager=getSystemService(SensorManager.class);
         if(motionManager==null)return;
@@ -233,7 +236,29 @@ public final class MainActivity extends ComponentActivity {
         if(message.equals(shownHud))return;
         shownHud=message;
         if(message.isEmpty())captureHud.setVisibility(View.GONE);
-        else{captureHud.setText(message);captureHud.setVisibility(View.VISIBLE);}
+        else{captureHud.setText(message);captureHud.setVisibility(View.VISIBLE);positionHud();captureHud.post(this::positionHud);}
+    }
+    private void positionHud(){
+        if(captureHud==null||viewfinder==null)return;
+        int vw=viewfinder.getWidth(),vh=viewfinder.getHeight();
+        if(vw<=0||vh<=0)return;
+        float iw=3,ih=4;
+        if(previewUseCase!=null){
+            ResolutionInfo info=previewUseCase.getResolutionInfo();
+            if(info!=null){
+                Rect crop=info.getCropRect();if(crop.width()>0&&crop.height()>0){
+                    boolean turn=info.getRotationDegrees()%180!=0;
+                    iw=turn?crop.height():crop.width();ih=turn?crop.width():crop.height();
+                }
+            }
+        }
+        HudPlacement.Rect image=HudPlacement.fit(vw,vh,iw,ih);
+        int margin=dp(15),maxWidth=Math.max(dp(48),Math.round(((rotation&1)==0?image.width():image.height())-margin*2));
+        if(captureHud.getMaxWidth()!=maxWidth)captureHud.setMaxWidth(maxWidth);
+        captureHud.setRotation(rotation==Surface.ROTATION_270?-90:rotation*90);
+        if(captureHud.getWidth()<=0||captureHud.getHeight()<=0)return;
+        float[] point=HudPlacement.anchor(image,captureHud.getWidth(),captureHud.getHeight(),rotation,margin);
+        captureHud.setX(point[0]);captureHud.setY(point[1]);
     }
     private boolean ready(){return active&&streaming&&!switching&&capture!=null;}
     private void updateControls(){

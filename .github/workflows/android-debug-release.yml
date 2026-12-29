@@ -66,8 +66,9 @@ jobs:
       - name: Verify motion warning and capture HUD states
         run: |
           mkdir -p "$RUNNER_TEMP/camera-tests"
-          javac -d "$RUNNER_TEMP/camera-tests" app/src/main/java/com/classicfoo/camera/MotionGate.java tests/MotionGateTest.java
+          javac -d "$RUNNER_TEMP/camera-tests" app/src/main/java/com/classicfoo/camera/MotionGate.java tests/MotionGateTest.java app/src/main/java/com/classicfoo/camera/HudPlacement.java tests/HudPlacementTest.java
           java -cp "$RUNNER_TEMP/camera-tests" com.classicfoo.camera.MotionGateTest
+          java -cp "$RUNNER_TEMP/camera-tests" com.classicfoo.camera.HudPlacementTest
 
       - name: Build debug APK
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs='-Xmx1024m -XX:MaxMetaspaceSize=384m' :app:assembleDebug
