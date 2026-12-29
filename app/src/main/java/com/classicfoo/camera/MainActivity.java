@@ -3,6 +3,8 @@ package com.classicfoo.camera;
 import android.Manifest;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -43,6 +45,13 @@ public final class MainActivity extends ComponentActivity {
     private ExecutorService thumbnailExecutor;
     private OrientationEventListener orientation;
     private Uri recentUri;
+    private boolean observingMedia;
+    private static final String PHOTO_PATH=Environment.DIRECTORY_DCIM+"/Classicfoo Camera";
+    private final Runnable recentRefresh=this::refreshRecent;
+    private final ContentObserver mediaObserver=new ContentObserver(handler){
+        @Override public void onChange(boolean selfChange,Uri uri){scheduleRecentRefresh();}
+        @Override public void onChange(boolean selfChange){scheduleRecentRefresh();}
+    };
     private float zoomRatio=1f;
     private int thumbnailGeneration=0;
     private long focusUntil=0;
@@ -58,8 +67,6 @@ public final class MainActivity extends ComponentActivity {
         super.onCreate(state);
         thumbnailExecutor=Executors.newSingleThreadExecutor();
         if(state!=null){front=state.getBoolean("front");flashMode=state.getInt("flash",ImageCapture.FLASH_MODE_OFF);}
-        String saved=getPreferences(MODE_PRIVATE).getString("recent",null);
-        if(saved!=null)recentUri=Uri.parse(saved);
         build();
         orientation=new OrientationEventListener(this){
             @Override public void onOrientationChanged(int angle){
@@ -68,7 +75,6 @@ public final class MainActivity extends ComponentActivity {
                 rotation=next;
             }
         };
-        if(recentUri!=null)loadThumbnail(recentUri);
     }
     private void build(){
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
@@ -121,6 +127,7 @@ public final class MainActivity extends ComponentActivity {
     }
     @Override protected void onResume(){
         super.onResume();active=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        observeMedia();refreshRecent();
         if(orientation!=null&&orientation.canDetectOrientation())orientation.enable();
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
             if(provider==null)connect();else if(camera==null)bind();
@@ -129,9 +136,9 @@ public final class MainActivity extends ComponentActivity {
         }else{showPermission();if(!permissionAsked){permissionAsked=true;requestPermissions(new String[]{Manifest.permission.CAMERA},20);}}
         updateControls();
     }
-    @Override protected void onPause(){active=false;waiting.clear();if(orientation!=null)orientation.disable();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);updateControls();super.onPause();}
+    @Override protected void onPause(){active=false;stopObservingMedia();handler.removeCallbacks(recentRefresh);waiting.clear();if(orientation!=null)orientation.disable();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);updateControls();super.onPause();}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putBoolean("front",front);b.putInt("flash",flashMode);}
-    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(thumbnailExecutor!=null)thumbnailExecutor.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){stopObservingMedia();handler.removeCallbacksAndMessages(null);if(thumbnailExecutor!=null)thumbnailExecutor.shutdownNow();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] result){super.onRequestPermissionsResult(request,permissions,result);if(request==20){if(result.length>0&&result[0]==PackageManager.PERMISSION_GRANTED){retry.setVisibility(View.GONE);connect();}else showPermission();}}
     private void showPermission(){status.setText("Camera access is required");retry.setText("Enable camera");retry.setVisibility(View.VISIBLE);}
     private void retryCamera(){
@@ -202,11 +209,11 @@ public final class MainActivity extends ComponentActivity {
         ContentValues values=new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME,"IMG_"+new java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.ROOT).format(new Date())+".jpg");
         values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
-        values.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_DCIM+"/Classicfoo Camera");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH,PHOTO_PATH);
         ImageCapture.OutputFileOptions options=new ImageCapture.OutputFileOptions.Builder(getContentResolver(),MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values).build();
         try{current.takePicture(options,ContextCompat.getMainExecutor(this),new ImageCapture.OnImageSavedCallback(){
             @Override public void onImageSaved(ImageCapture.OutputFileResults result){
-                Uri uri=result.getSavedUri();if(uri!=null){recentUri=uri;getPreferences(MODE_PRIVATE).edit().putString("recent",uri.toString()).apply();if(!isDestroyed())loadThumbnail(uri);}
+                if(!isDestroyed()&&active)scheduleRecentRefresh();
                 shotCompleted(true);
             }
             @Override public void onError(ImageCaptureException e){android.util.Log.w("Camera","Capture failed",e);shotCompleted(false);}
@@ -219,10 +226,52 @@ public final class MainActivity extends ComponentActivity {
         else if(waiting.isEmpty()){status.setText("Saved to Gallery");long stamp=lastSavedTime;handler.postDelayed(()->{if(active&&ready()&&!inFlight&&lastSavedTime==stamp)status.setText("Ready");},1400);}
         if(active&&ok)startNext();updateControls();
     }
-    private void loadThumbnail(Uri uri){
-        int generation=++thumbnailGeneration;
-        if(thumbnailExecutor==null||thumbnailExecutor.isShutdown())return;
-        thumbnailExecutor.execute(()->{try{Bitmap bmp=getContentResolver().loadThumbnail(uri,new Size(dp(96),dp(96)),null);runOnUiThread(()->{if(generation==thumbnailGeneration&&!isDestroyed())recent.setImageBitmap(bmp);});}catch(Exception ignored){}});
+    // MediaStore is the source of truth; a cached thumbnail is not evidence a photo still exists.
+    private void observeMedia(){
+        if(observingMedia)return;
+        try{
+            getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,true,mediaObserver);
+            observingMedia=true;
+            getContentResolver().registerContentObserver(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),true,mediaObserver);
+        }catch(SecurityException ignored){}
+    }
+    private void stopObservingMedia(){
+        if(observingMedia){getContentResolver().unregisterContentObserver(mediaObserver);observingMedia=false;}
+    }
+    private void scheduleRecentRefresh(){
+        if(!active||isDestroyed())return;
+        handler.removeCallbacks(recentRefresh);handler.postDelayed(recentRefresh,150);
+    }
+    private void refreshRecent(){
+        if(!active||isDestroyed()||thumbnailExecutor==null||thumbnailExecutor.isShutdown())return;
+        final int generation=++thumbnailGeneration;
+        final int thumbnailSize=dp(96);
+        recent.setEnabled(false);
+        thumbnailExecutor.execute(()->{
+            Uri uri=null;Bitmap thumbnail=null;
+            Uri collection=MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            String where="("+MediaStore.Images.Media.RELATIVE_PATH+"=? OR "+MediaStore.Images.Media.RELATIVE_PATH+"=?) AND "+MediaStore.Images.Media.IS_PENDING+"=0";
+            if(Build.VERSION.SDK_INT>=30)where+=" AND "+MediaStore.Images.Media.IS_TRASHED+"=0";
+            String[] args={PHOTO_PATH+"/",PHOTO_PATH};
+            try(Cursor cursor=getContentResolver().query(collection,new String[]{MediaStore.Images.Media._ID},where,args,
+                MediaStore.Images.Media.DATE_ADDED+" DESC, "+MediaStore.Images.Media._ID+" DESC")){
+                if(cursor!=null)while(cursor.moveToNext()){
+                    Uri candidate=ContentUris.withAppendedId(collection,cursor.getLong(0));
+                    try{
+                        Bitmap bmp=getContentResolver().loadThumbnail(candidate,new Size(thumbnailSize,thumbnailSize),null);
+                        if(bmp!=null){uri=candidate;thumbnail=bmp;break;}
+                    }catch(Exception ignored){/* deletion may have raced the query; try the preceding photo */}
+                }
+            }catch(Exception ex){android.util.Log.w("Camera","Recent photo lookup failed",ex);}
+            final Uri found=uri;final Bitmap image=thumbnail;
+            runOnUiThread(()->{
+                if(generation!=thumbnailGeneration||isDestroyed())return;
+                recentUri=found;
+                if(image==null)recent.setImageDrawable(new Icon("gallery"));else recent.setImageBitmap(image);
+                recent.setContentDescription(found==null?"Open Gallery":"View most recent photo");
+                recent.setEnabled(true);
+            });
+        });
     }
     private void openRecent(){
         try{
@@ -230,7 +279,7 @@ public final class MainActivity extends ComponentActivity {
                 Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(recentUri,"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(i);
             }else startActivity(new Intent(Intent.ACTION_VIEW,MediaStore.Images.Media.EXTERNAL_CONTENT_URI));
-        }catch(ActivityNotFoundException e){Toast.makeText(this,"Open Gallery to view photos",Toast.LENGTH_SHORT).show();}
+        }catch(ActivityNotFoundException|SecurityException e){scheduleRecentRefresh();Toast.makeText(this,"Open Gallery to view photos",Toast.LENGTH_SHORT).show();}
     }
     @Override public boolean onKeyDown(int code,KeyEvent e){
         if(code==KeyEvent.KEYCODE_VOLUME_UP||code==KeyEvent.KEYCODE_VOLUME_DOWN){if(e.getRepeatCount()==0)requestShot();return true;}return super.onKeyDown(code,e);
