@@ -6,3 +6,6 @@ Add https://github.com/classicfoo/camera to Obtainium, or download app-debug.apk
 
 ## Test on a phone
 Grant camera permission; take three consecutive photos, check Gallery for uncropped original-size JPEGs, tap focus, pinch zoom and reset, switch rear/front, try flash, rotate the phone, lock/unlock and capture again. Multi-camera focal lengths and OEM-specific processing depend on device hardware support; not an OEM camera replacement.
+
+## Icons
+Interface icons are Lucide, adapted to Android vector drawables from the official lucide-icons/lucide repository (commit 3449ee2afce2965a33cfc4601446dc8572bb48d7). The bundled license is in app/src/main/assets/lucide-license.txt.

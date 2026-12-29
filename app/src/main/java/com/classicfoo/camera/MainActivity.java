@@ -36,7 +36,8 @@ public final class MainActivity extends ComponentActivity {
     private FrameLayout viewfinder;
     private TextView flash, zoom, captureHud;
     private String operationalMessage="Opening camera…";
-    private Button switchCamera, retry;
+    private ImageButton switchCamera;
+    private Button retry;
     private ImageButton recent;
     private Shutter shutter;
     private Overlay overlay;
@@ -105,7 +106,7 @@ public final class MainActivity extends ComponentActivity {
             v.setPadding(safe.left,safe.top,safe.right,safe.bottom);return insets;
         });
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(dp(16),dp(4),dp(16),dp(4));
-        flash=text("Flash off",14,WHITE);flash.setBackground(rounded(0xff202020,0xff363636,24));flash.setPadding(dp(12),0,dp(12),0);flash.setOnClickListener(v->cycleFlash());flash.setContentDescription("Flash off. Tap to change flash mode");
+        flash=text("Flash off",14,WHITE);flash.setBackground(rounded(0xff202020,0xff363636,24));flash.setPadding(dp(12),0,dp(12),0);flash.setOnClickListener(v->cycleFlash());flash.setContentDescription("Flash off. Tap to change flash mode");flash.setCompoundDrawablePadding(dp(6));
         top.addView(flash,new LinearLayout.LayoutParams(-2,dp(46)));
         TextView mode=text("PHOTO",13,MUTED);mode.setLetterSpacing(.1f);
         top.addView(mode,new LinearLayout.LayoutParams(0,-2,1));
@@ -127,10 +128,12 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);controls.setPadding(dp(24),0,dp(24),dp(16));
         recent=new ImageButton(this);recent.setContentDescription("View most recent photo");recent.setScaleType(ImageView.ScaleType.CENTER_CROP);
         recent.setPadding(dp(3),dp(3),dp(3),dp(3));recent.setBackground(rounded(0xff242424,0xff565656,12));recent.setClipToOutline(true);
-        recent.setImageDrawable(new Icon("gallery"));recent.setOnClickListener(v->openRecent());
+        recent.setScaleType(ImageView.ScaleType.CENTER_INSIDE);recent.setImageResource(R.drawable.ic_lucide_image);recent.setOnClickListener(v->openRecent());
         controls.addView(recent,new LinearLayout.LayoutParams(dp(58),dp(58)));
         FrameLayout middle=new FrameLayout(this);shutter=new Shutter();FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(dp(86),dp(86),Gravity.CENTER);middle.addView(shutter,sp);controls.addView(middle,new LinearLayout.LayoutParams(0,dp(100),1));
-        switchCamera=button("↻",this::switchLens);switchCamera.setTextSize(30);switchCamera.setPadding(0,0,0,0);switchCamera.setContentDescription("Switch front or rear camera");
+        switchCamera=new ImageButton(this);switchCamera.setContentDescription("Switch front or rear camera");
+        switchCamera.setBackground(rounded(0xff202020,0xff3a3a3a,28));switchCamera.setImageResource(R.drawable.ic_lucide_switch_camera);
+        switchCamera.setScaleType(ImageView.ScaleType.CENTER_INSIDE);switchCamera.setOnClickListener(v->switchLens());
         controls.addView(switchCamera,new LinearLayout.LayoutParams(dp(58),dp(58)));
         root.addView(controls,new LinearLayout.LayoutParams(-1,-2));setContentView(root);
         preview.getPreviewStreamState().observe(this,s->{streaming=s==PreviewView.StreamState.STREAMING;if(streaming){switching=false;if(!inFlight)setStatus("Ready");}else if(active&&provider!=null&&!inFlight){setStatus("Opening camera…");}updateControls();});
@@ -240,7 +243,7 @@ public final class MainActivity extends ComponentActivity {
         switchCamera.setEnabled(ready()&&!inFlight&&waiting.isEmpty()&&canSwitch);switchCamera.setAlpha(switchCamera.isEnabled()?1f:.35f);
         boolean hasFlash=camera!=null&&camera.getCameraInfo().hasFlashUnit();flash.setEnabled(ready()&&!inFlight&&hasFlash);flash.setAlpha(flash.isEnabled()?1f:.35f);
         String fs=flashMode==ImageCapture.FLASH_MODE_AUTO?"Flash auto":flashMode==ImageCapture.FLASH_MODE_ON?"Flash on":"Flash off";
-        flash.setText(fs);flash.setContentDescription(fs+(hasFlash?". Tap to change flash mode":". Flash unavailable"));
+        flash.setText(fs);flash.setCompoundDrawablesWithIntrinsicBounds(flashMode==ImageCapture.FLASH_MODE_OFF?R.drawable.ic_lucide_zap_off:R.drawable.ic_lucide_zap,0,0,0);flash.setContentDescription(fs+(hasFlash?". Tap to change flash mode":". Flash unavailable"));
         zoom.setEnabled(ready());updateHud();
     }
     private void switchLens(){if(!ready()||inFlight||!waiting.isEmpty())return;front=!front;bind();}
@@ -333,7 +336,8 @@ public final class MainActivity extends ComponentActivity {
             runOnUiThread(()->{
                 if(generation!=thumbnailGeneration||isDestroyed())return;
                 recentUri=found;
-                if(image==null)recent.setImageDrawable(new Icon("gallery"));else recent.setImageBitmap(image);
+                if(image==null){recent.setScaleType(ImageView.ScaleType.CENTER_INSIDE);recent.setImageResource(R.drawable.ic_lucide_image);}
+                else{recent.setScaleType(ImageView.ScaleType.CENTER_CROP);recent.setImageBitmap(image);}
                 recent.setContentDescription(found==null?"Open Gallery":"View most recent photo");
                 recent.setEnabled(true);
             });
@@ -360,12 +364,5 @@ public final class MainActivity extends ComponentActivity {
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         Overlay(){super(MainActivity.this);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);}
         @Override protected void onDraw(Canvas c){if(blink)c.drawColor(0x50ffffff);if(SystemClock.elapsedRealtime()<focusUntil){p.setColor(WHITE);p.setStrokeWidth(dp(1.5f));p.setStyle(Paint.Style.STROKE);float r=dp(32);c.drawRoundRect(focusX-r,focusY-r,focusX+r,focusY+r,dp(4),dp(4),p);}}
-    }
-    private final class Icon extends android.graphics.drawable.Drawable{
-        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);Icon(String k){}
-        @Override public void draw(Canvas c){c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/48f,getBounds().height()/48f);p.setColor(WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.6f);p.setStrokeJoin(Paint.Join.ROUND);c.drawRoundRect(11,12,37,36,3,3,p);c.drawCircle(30,18,2.6f,p);Path a=new Path();a.moveTo(12,32);a.lineTo(20,24);a.lineTo(26,30);a.lineTo(31,25);a.lineTo(37,31);c.drawPath(a,p);c.restore();}
-        @Override public void setAlpha(int a){p.setAlpha(a);}
-        @Override public void setColorFilter(ColorFilter f){p.setColorFilter(f);}
-        @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     }
 }
