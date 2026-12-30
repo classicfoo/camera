@@ -120,7 +120,7 @@ public final class MainActivity extends ComponentActivity {
         overlay=new Overlay();viewfinder.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
         captureHud=text("",16,WHITE);captureHud.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         captureHud.setPadding(dp(16),dp(10),dp(16),dp(10));captureHud.setBackground(rounded(0xe8111111,0,28));
-        captureHud.setGravity(Gravity.CENTER);captureHud.setVisibility(View.GONE);captureHud.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        captureHud.setGravity(Gravity.CENTER);captureHud.setCompoundDrawablePadding(dp(7));captureHud.setVisibility(View.GONE);captureHud.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout.LayoutParams hudParams=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
         viewfinder.addView(captureHud,hudParams);
         viewfinder.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->positionHud());
@@ -224,17 +224,18 @@ public final class MainActivity extends ComponentActivity {
     private void updateHud(){
         if(captureHud==null)return;
         MotionGate.Hud next=MotionGate.hud(active,ready(),inFlight,SystemClock.elapsedRealtime()<doneUntil,motionGate.moving());
-        String message="";
+        String message="";int hudIcon=0;
         if(active&&!inFlight&&!operationalMessage.isEmpty())message=operationalMessage;
         else switch(next){
             case HIDDEN:break;
-            case STEADIER:message="Hold steadier";break;
-            case HOLD:message="Hold still";break;
-            case HOLD_MOVING:message="Hold still · movement detected";break;
-            case DONE:message="Done";break;
+            case STEADIER:message="Hold steadier";hudIcon=R.drawable.ic_lucide_vibrate;break;
+            case HOLD:message="Hold still";hudIcon=R.drawable.ic_lucide_hand;break;
+            case HOLD_MOVING:message="Hold still · movement detected";hudIcon=R.drawable.ic_lucide_vibrate;break;
+            case DONE:message="Done";hudIcon=R.drawable.ic_lucide_check;break;
         }
         if(message.equals(shownHud))return;
         shownHud=message;
+        captureHud.setCompoundDrawablesRelativeWithIntrinsicBounds(hudIcon,0,0,0);
         if(message.isEmpty())captureHud.setVisibility(View.GONE);
         else{captureHud.setText(message);captureHud.setVisibility(View.VISIBLE);positionHud();captureHud.post(this::positionHud);}
     }
