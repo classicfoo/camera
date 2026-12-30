@@ -7,11 +7,11 @@ import android.content.*;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
 import android.view.*;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -24,14 +24,13 @@ public final class CameraRollActivity extends Activity {
     private final ExecutorService images=Executors.newSingleThreadExecutor();
     private Future<?> pendingImage;
     private ImageView photo;
-    private TextView counter,status,title,subtitle;
-    private LinearLayout top,footer,actions;
+    private TextView status,title,subtitle;
+    private LinearLayout top,actions;
     private View share,trash;
     private Map<Uri,Long> dates=new HashMap<>();
     private boolean controlsVisible=true,trashPending;
     private float zoom=1f,panX,panY;
     private static final int TRASH=43;
-    private LinearLayout newer,older;
     private Uri initial,displayed;
     private boolean active,observing,loading,refreshAgain;
     private int generation;
@@ -50,23 +49,9 @@ public final class CameraRollActivity extends Activity {
     private TextView text(String value,int size,int color){
         TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER);return t;
     }
-    private GradientDrawable pill(){
-        GradientDrawable d=new GradientDrawable();d.setColor(0xff202020);d.setStroke(dp(1),0xff393939);d.setCornerRadius(dp(24));return d;
-    }
     private ImageButton icon(int res,String desc,Runnable action){
         ImageButton b=new ImageButton(this);b.setBackgroundColor(Color.TRANSPARENT);b.setImageResource(res);
         b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);b.setContentDescription(desc);
-        b.setOnClickListener(v->action.run());return b;
-    }
-    private LinearLayout direction(int res,String name,Runnable action){
-        LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.HORIZONTAL);b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(8),0,dp(8),0);b.setBackground(pill());
-        ImageView i=new ImageView(this);i.setImageResource(res);i.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        TextView label=text(name,13,WHITE);
-        // Keep previous/newer and next/older labels readable on small screens.
-        if(name.equals("Newer")){b.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));b.addView(label);}
-        else{b.addView(label);b.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));}
-        b.setContentDescription(name+" photo");b.setFocusable(true);b.setClickable(true);
         b.setOnClickListener(v->action.run());return b;
     }
     private void build(){
@@ -88,19 +73,29 @@ public final class CameraRollActivity extends Activity {
         FrameLayout viewport=new FrameLayout(this);viewport.setBackgroundColor(Color.BLACK);
         photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         viewport.addView(photo,new FrameLayout.LayoutParams(-1,-1));
+        // Keep previous/next available to accessibility services without
+        // reinstating a visible navigation bar.
+        photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        photo.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(host,info);
+                if(!trashPending){
+                    info.setScrollable(roll.hasNewer()||roll.hasOlder());
+                    if(roll.hasOlder())info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                    if(roll.hasNewer())info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                }
+            }
+            @Override public boolean performAccessibilityAction(View host,int action,Bundle args){
+                if(!trashPending&&action==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD&&roll.hasOlder()){move(true);return true;}
+                if(!trashPending&&action==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD&&roll.hasNewer()){move(false);return true;}
+                return super.performAccessibilityAction(host,action,args);
+            }
+        });
         status=text("Loading photos…",15,MUTED);status.setGravity(Gravity.CENTER);
         status.setPadding(dp(16),dp(16),dp(16),dp(16));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         viewport.addView(status,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
         root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
-        footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER_VERTICAL);footer.setPadding(dp(16),dp(12),dp(16),dp(12));
-        newer=direction(R.drawable.ic_lucide_chevron_left,"Newer",()->move(false));
-        older=direction(R.drawable.ic_lucide_chevron_right,"Older",()->move(true));
-        footer.addView(newer,new LinearLayout.LayoutParams(dp(96),dp(44)));
-        counter=text("",14,MUTED);counter.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        footer.addView(counter,new LinearLayout.LayoutParams(0,dp(44),1));
-        footer.addView(older,new LinearLayout.LayoutParams(dp(96),dp(44)));
-        root.addView(footer,new LinearLayout.LayoutParams(-1,-2));
         actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER);actions.setPadding(dp(16),0,dp(16),dp(10));
         share=action(R.drawable.ic_lucide_share,"Share",this::sharePhoto);
         trash=action(R.drawable.ic_lucide_trash,"Trash",this::trashPhoto);
@@ -147,7 +142,7 @@ public final class CameraRollActivity extends Activity {
         b.setClickable(true);b.setFocusable(true);b.setContentDescription(label+" photo");b.setOnClickListener(v->run.run());return b;
     }
     private void setControls(boolean visible){
-        controlsVisible=visible;top.setVisibility(visible?View.VISIBLE:View.GONE);footer.setVisibility(visible?View.VISIBLE:View.GONE);actions.setVisibility(visible?View.VISIBLE:View.GONE);
+        controlsVisible=visible;top.setVisibility(visible?View.VISIBLE:View.GONE);actions.setVisibility(visible?View.VISIBLE:View.GONE);
         photo.post(this::applyZoom);
     }
     private void applyZoom(){
@@ -228,13 +223,10 @@ public final class CameraRollActivity extends Activity {
         });
     }
     private void navState(){
-        counter.setText(roll.size()==0?"":roll.number()+" of "+roll.size());
         Long captured=dates.get(roll.current());
         subtitle.setText(captured==null||captured<=0?"":new java.text.SimpleDateFormat("d MMM yyyy · h:mm a",Locale.getDefault()).format(new Date(captured)));
         boolean ready=roll.current()!=null&&roll.current().equals(displayed)&&!trashPending;
         share.setEnabled(ready);share.setAlpha(ready?1f:.35f);trash.setEnabled(ready);trash.setAlpha(ready?1f:.35f);
-        newer.setEnabled(!trashPending&&roll.hasNewer());newer.setAlpha(roll.hasNewer()?1f:.35f);
-        older.setEnabled(!trashPending&&roll.hasOlder());older.setAlpha(roll.hasOlder()?1f:.35f);
         photo.setContentDescription(roll.size()==0?"No photo":"Camera photo "+roll.number()+" of "+roll.size());
     }
     private void move(boolean nextOlder){
