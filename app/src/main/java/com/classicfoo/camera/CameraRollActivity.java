@@ -24,7 +24,7 @@ public final class CameraRollActivity extends Activity {
     private final ExecutorService images=Executors.newSingleThreadExecutor();
     private Future<?> pendingImage;
     private ImageView photo;
-    private TextView status,title,subtitle;
+    private TextView status,title;
     private LinearLayout top,actions;
     private View share,trash;
     private Map<Uri,Long> dates=new HashMap<>();
@@ -62,10 +62,8 @@ public final class CameraRollActivity extends Activity {
         });
         top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(dp(8),0,dp(12),0);
         top.addView(icon(R.drawable.ic_lucide_arrow_left,"Back to camera",this::finish),new LinearLayout.LayoutParams(dp(48),dp(48)));
-        LinearLayout headings=new LinearLayout(this);headings.setOrientation(LinearLayout.VERTICAL);headings.setGravity(Gravity.CENTER_VERTICAL);
         title=text("Camera roll",17,WHITE);title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        subtitle=text("",12,MUTED);subtitle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        headings.addView(title);headings.addView(subtitle);top.addView(headings,new LinearLayout.LayoutParams(0,-1,1));
+        top.addView(title,new LinearLayout.LayoutParams(0,-1,1));
         top.addView(icon(R.drawable.ic_lucide_grid,"Open full Gallery library",()->{
             if(!CameraMedia.openGallery(this))Toast.makeText(this,"No Gallery app available",Toast.LENGTH_SHORT).show();
         }),new LinearLayout.LayoutParams(dp(48),dp(48)));
@@ -224,7 +222,14 @@ public final class CameraRollActivity extends Activity {
     }
     private void navState(){
         Long captured=dates.get(roll.current());
-        subtitle.setText(captured==null||captured<=0?"":new java.text.SimpleDateFormat("d MMM yyyy · h:mm a",Locale.getDefault()).format(new Date(captured)));
+        if(captured==null||captured<=0)title.setText(roll.current()==null?"Camera roll":"Unknown date");
+        else {
+            java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+            java.time.LocalDate day=java.time.Instant.ofEpochMilli(captured).atZone(zone).toLocalDate();
+            java.time.LocalDate today=java.time.LocalDate.now(zone);
+            title.setText(day.equals(today)?"Today":day.equals(today.minusDays(1))?"Yesterday":
+                day.format(java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM uuuu",Locale.getDefault())));
+        }
         boolean ready=roll.current()!=null&&roll.current().equals(displayed)&&!trashPending;
         share.setEnabled(ready);share.setAlpha(ready?1f:.35f);trash.setEnabled(ready);trash.setAlpha(ready?1f:.35f);
         photo.setContentDescription(roll.size()==0?"No photo":"Camera photo "+roll.number()+" of "+roll.size());
