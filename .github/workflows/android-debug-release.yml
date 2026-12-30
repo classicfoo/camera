@@ -63,12 +63,13 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
 
-      - name: Verify motion warning and capture HUD states
+      - name: Verify motion warning, capture HUD and camera roll states
         run: |
           mkdir -p "$RUNNER_TEMP/camera-tests"
-          javac -d "$RUNNER_TEMP/camera-tests" app/src/main/java/com/classicfoo/camera/MotionGate.java tests/MotionGateTest.java app/src/main/java/com/classicfoo/camera/HudPlacement.java tests/HudPlacementTest.java
+          javac -d "$RUNNER_TEMP/camera-tests" app/src/main/java/com/classicfoo/camera/MotionGate.java tests/MotionGateTest.java app/src/main/java/com/classicfoo/camera/HudPlacement.java tests/HudPlacementTest.java app/src/main/java/com/classicfoo/camera/RollPosition.java tests/RollPositionTest.java
           java -cp "$RUNNER_TEMP/camera-tests" com.classicfoo.camera.MotionGateTest
           java -cp "$RUNNER_TEMP/camera-tests" com.classicfoo.camera.HudPlacementTest
+          java -cp "$RUNNER_TEMP/camera-tests" com.classicfoo.camera.RollPositionTest
 
       - name: Build debug APK
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs='-Xmx1024m -XX:MaxMetaspaceSize=384m' :app:assembleDebug

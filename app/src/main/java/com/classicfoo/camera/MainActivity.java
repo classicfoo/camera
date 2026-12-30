@@ -51,9 +51,8 @@ public final class MainActivity extends ComponentActivity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ExecutorService thumbnailExecutor;
     private OrientationEventListener orientation;
-    private Uri recentUri;
     private boolean observingMedia;
-    private static final String PHOTO_PATH=Environment.DIRECTORY_DCIM+"/Classicfoo Camera";
+    private static final String PHOTO_PATH=CameraMedia.PHOTO_PATH;
     private final Runnable recentRefresh=this::refreshRecent;
     private final ContentObserver mediaObserver=new ContentObserver(handler){
         @Override public void onChange(boolean selfChange,Uri uri){scheduleRecentRefresh();}
@@ -129,7 +128,7 @@ public final class MainActivity extends ComponentActivity {
         FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,dp(50),Gravity.CENTER);viewfinder.addView(retry,rp);retry.setVisibility(View.GONE);
         root.addView(viewfinder,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);controls.setPadding(dp(24),0,dp(24),dp(16));
-        recent=new ImageButton(this);recent.setContentDescription("View most recent photo");recent.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        recent=new ImageButton(this);recent.setContentDescription("Open camera roll");recent.setScaleType(ImageView.ScaleType.CENTER_CROP);
         recent.setPadding(dp(3),dp(3),dp(3),dp(3));recent.setBackground(rounded(0xff242424,0xff565656,12));recent.setClipToOutline(true);
         recent.setScaleType(ImageView.ScaleType.CENTER_INSIDE);recent.setImageResource(R.drawable.ic_lucide_image);recent.setOnClickListener(v->openRecent());
         controls.addView(recent,new LinearLayout.LayoutParams(dp(58),dp(58)));
@@ -343,39 +342,29 @@ public final class MainActivity extends ComponentActivity {
         final int thumbnailSize=dp(96);
         recent.setEnabled(false);
         thumbnailExecutor.execute(()->{
-            Uri uri=null;Bitmap thumbnail=null;
-            Uri collection=MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            String where="("+MediaStore.Images.Media.RELATIVE_PATH+"=? OR "+MediaStore.Images.Media.RELATIVE_PATH+"=?) AND "+MediaStore.Images.Media.IS_PENDING+"=0";
-            if(Build.VERSION.SDK_INT>=30)where+=" AND "+MediaStore.Images.Media.IS_TRASHED+"=0";
-            String[] args={PHOTO_PATH+"/",PHOTO_PATH};
-            try(Cursor cursor=getContentResolver().query(collection,new String[]{MediaStore.Images.Media._ID},where,args,
-                MediaStore.Images.Media.DATE_ADDED+" DESC, "+MediaStore.Images.Media._ID+" DESC")){
+            Bitmap thumbnail=null;
+            try(Cursor cursor=CameraMedia.query(getContentResolver())){
                 if(cursor!=null)while(cursor.moveToNext()){
-                    Uri candidate=ContentUris.withAppendedId(collection,cursor.getLong(0));
+                    Uri candidate=CameraMedia.uri(cursor.getLong(0));
                     try{
                         Bitmap bmp=getContentResolver().loadThumbnail(candidate,new Size(thumbnailSize,thumbnailSize),null);
-                        if(bmp!=null){uri=candidate;thumbnail=bmp;break;}
+                        if(bmp!=null){thumbnail=bmp;break;}
                     }catch(Exception ignored){/* deletion may have raced the query; try the preceding photo */}
                 }
             }catch(Exception ex){android.util.Log.w("Camera","Recent photo lookup failed",ex);}
-            final Uri found=uri;final Bitmap image=thumbnail;
+            final Bitmap image=thumbnail;
             runOnUiThread(()->{
                 if(generation!=thumbnailGeneration||isDestroyed())return;
-                recentUri=found;
                 if(image==null){recent.setScaleType(ImageView.ScaleType.CENTER_INSIDE);recent.setImageResource(R.drawable.ic_lucide_image);}
                 else{recent.setScaleType(ImageView.ScaleType.CENTER_CROP);recent.setImageBitmap(image);}
-                recent.setContentDescription(found==null?"Open Gallery":"View most recent photo");
+                recent.setContentDescription("Open camera roll");
                 recent.setEnabled(true);
             });
         });
     }
     private void openRecent(){
-        try{
-            if(recentUri!=null){
-                Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(recentUri,"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(i);
-            }else startActivity(new Intent(Intent.ACTION_VIEW,MediaStore.Images.Media.EXTERNAL_CONTENT_URI));
-        }catch(ActivityNotFoundException|SecurityException e){scheduleRecentRefresh();Toast.makeText(this,"Open Gallery to view photos",Toast.LENGTH_SHORT).show();}
+        // Always open the Camera-only roll, including an empty state if no photos exist.
+        startActivity(new Intent(this,CameraRollActivity.class));
     }
     @Override public boolean onKeyDown(int code,KeyEvent e){
         if(code==KeyEvent.KEYCODE_VOLUME_UP||code==KeyEvent.KEYCODE_VOLUME_DOWN){if(e.getRepeatCount()==0)requestShot();return true;}return super.onKeyDown(code,e);
