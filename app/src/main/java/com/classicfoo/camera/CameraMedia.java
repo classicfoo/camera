@@ -16,7 +16,7 @@ final class CameraMedia {
         // A pending capture and a system-trashed photo must never appear in the roll.
         String where="("+MediaStore.Images.Media.RELATIVE_PATH+"=? OR "+MediaStore.Images.Media.RELATIVE_PATH+"=?) AND "+MediaStore.Images.Media.IS_PENDING+"=0";
         if(Build.VERSION.SDK_INT>=30)where+=" AND "+MediaStore.Images.Media.IS_TRASHED+"=0";
-        return resolver.query(COLLECTION,new String[]{MediaStore.Images.Media._ID},where,
+        return resolver.query(COLLECTION,new String[]{MediaStore.Images.Media._ID,MediaStore.Images.Media.DATE_TAKEN,MediaStore.Images.Media.DATE_ADDED},where,
             new String[]{PHOTO_PATH+"/",PHOTO_PATH},
             MediaStore.Images.Media.DATE_ADDED+" DESC, "+MediaStore.Images.Media._ID+" DESC");
     }
